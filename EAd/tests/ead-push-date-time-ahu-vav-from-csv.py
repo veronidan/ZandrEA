@@ -155,9 +155,11 @@ def base_url(args):
 
 
 class RestClient:
-    def __init__(self, baseurl):
+    def __init__(self, baseurl, max_seen_alerts=1000):
         self.baseurl = baseurl
         self.headers = {"Content-Type": "application/json"}
+        self.seen_alerts = {}
+        self.max_seen_alerts = max_seen_alerts
 
     def request(self, method, path, **kwargs):
         import requests
@@ -178,8 +180,38 @@ class RestClient:
         body = {"time": timestamp, "values_by_subject": values_by_subject}
         return self.request("PUT", "/ctrl/sampletimestep-named", json=body).json()
 
+    def _alert_key(self, alert):
+        if isinstance(alert, dict):
+            if "id" in alert:
+                return alert["id"]
+            return json.dumps(alert, sort_keys=True)
+        return str(alert)
+
     def new_alerts_then_clear(self):
-        return self.request("GET", "/alerts").json().get("alerts", [])
+        alerts = self.request("GET", "/alerts").json().get("alerts", [])
+        if not alerts:
+            return []
+
+        new_alerts = []
+        # Never cap below the current active batch size, preventing repeat-print thrashing
+        # while handler.cpp still retains alerts for the JS/React GUI
+        effective_cap = max(self.max_seen_alerts, len(alerts))
+
+        for alert in alerts:
+            key = self._alert_key(alert)
+
+            if key in self.seen_alerts:
+                # Refresh insertion order so still-active server alerts are not evicted early
+                self.seen_alerts[key] = self.seen_alerts.pop(key)
+            else:
+                while len(self.seen_alerts) >= effective_cap:
+                    oldest_key = next(iter(self.seen_alerts))
+                    del self.seen_alerts[oldest_key]
+
+                self.seen_alerts[key] = alert
+                new_alerts.append(alert)
+
+        return new_alerts
 
     def case_keys(self, subject):
         return (
@@ -375,7 +407,7 @@ def run_rows(filename, rows, column_map, args, client, override_timestamp):
 
         if not args.dry_run:
             for alert in client.new_alerts_then_clear():
-                print(alert.get("message", alert))
+                print(alert.get("message", alert) if isinstance(alert, dict) else alert)
 
     return override_timestamp
 
