@@ -396,6 +396,10 @@ def run_rows(filename, rows, column_map, args, client, override_timestamp):
         else:
             client.sample_time_step(ts, values_by_subject)
 
+        if not args.dry_run:
+            for alert in client.new_alerts_then_clear():
+                print(alert.get("message", alert) if isinstance(alert, dict) else alert)
+
         rows_processed += 1
         print(f"Single step {rows_processed} taken for timestamp {ts}")
 
@@ -404,10 +408,6 @@ def run_rows(filename, rows, column_map, args, client, override_timestamp):
 
         if args.interval > 0:
             time.sleep(args.interval)
-
-        if not args.dry_run:
-            for alert in client.new_alerts_then_clear():
-                print(alert.get("message", alert) if isinstance(alert, dict) else alert)
 
     return override_timestamp
 
