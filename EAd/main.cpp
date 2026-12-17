@@ -108,8 +108,10 @@ int main(int argc, char **argv) {
    bool fg = false;
 
    // Initialize the CPPREST/PPLX thread pool
-   // NOTE: SWB: TODO: default is 40, min is 2 (hangs with 1) - reduced to ease debugging!
-   crossplat::threadpool::initialize_with_threads(5);
+   // Use the library default thread count so concurrent REST clients (app driver
+   // plus the React GUI, including long-running event-wait requests) do not
+   // exhaust the pool during week-long runs.
+   crossplat::threadpool::initialize_with_threads(40);
 
    // Initialize the EA library
    // Need to reference the library's init function here so it gets linked, otherwise it won't be called
