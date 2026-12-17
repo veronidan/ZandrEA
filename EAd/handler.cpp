@@ -62,6 +62,10 @@ handler::handler(const utility::string_t& url, const web::http::experimental::li
 handler::handler(const utility::string_t& url, IExportOmni *tool) : m_listener(url), p_Port(tool), domain(tool->SayInfoFromDomain()), seq(0), alertseq(0)
 #endif
 {
+   {
+      std::lock_guard<std::mutex> glock(instance_api_lock);
+      drain_alerts_locked();
+   }
    m_listener.support(methods::GET, std::bind(&handler::handle_get, this, std::placeholders::_1));
    m_listener.support(methods::PUT, std::bind(&handler::handle_put, this, std::placeholders::_1));
    m_listener.support(methods::POST, std::bind(&handler::handle_post, this, std::placeholders::_1));
@@ -437,6 +441,27 @@ void handler::update_seq(void) {
    // notify outside the block because we don't need to keep the lock during notify
    //std::cout << "update_seq notify_all" << std::endl;
    cv.notify_all();
+}
+
+//
+// Drain any newly queued alerts from libEA into our bounded local deque.
+// Caller MUST already hold instance_api_lock.
+// Lock hierarchy: instance_api_lock -> alerts_lock (alerts_lock is strictly a leaf lock).
+//
+void handler::drain_alerts_locked(void) {
+   auto newalerts = p_Port->SayNewAlertsFifoFromDomainThenClear();   // std::queue<std::string>
+   if (newalerts.empty()) {
+      return;
+   }
+
+   std::lock_guard<std::mutex> alock(alerts_lock);
+   while (!newalerts.empty()) {
+      while (alerts.size() >= MAX_ALERT_BUFFER_SIZE) {
+         alerts.pop_front();
+      }
+      alerts.emplace_back(alertseq++, std::move(newalerts.front()));
+      newalerts.pop();
+   }
 }
 
 // return a json object with a number
@@ -1374,28 +1399,6 @@ void handler::handle_get(http_request message)
    //      compress = true;
    //}
 
-   // Pull in any alerts and store them in our local alert list. We have to keep
-   // them because the library throws them away as soon as it reports them. Lock
-   // everything for thread safety.
-   {
-      std::lock_guard<std::mutex> glock(instance_api_lock);
-      auto newalerts = p_Port->SayNewAlertsFifoFromDomainThenClear();   // std::queue<std::string>
-
-      // Make sure we keep the total alert count under control
-      int s = alerts.size();
-      int rm = newalerts.size() + s - MAX_ALERT_BUFFER_SIZE;
-      auto realNumToRemove = std::min(std::max(0, rm), s);
-      auto eraseIter = alerts.begin();
-      std::advance(eraseIter, realNumToRemove);
-      alerts.erase(alerts.begin(), eraseIter);
-
-      // Move the new alerts into our stashed alert list.
-      while (!newalerts.empty()) {
-         alerts.insert(std::make_pair(alertseq++, newalerts.front()));
-         newalerts.pop();
-      }
-   }
-
    std::smatch match;
    auto api = api_latest_version;
    auto retval = status_codes::OK;
@@ -1445,6 +1448,7 @@ void handler::handle_get(http_request message)
 
       } else if (path == U("/domain")) {
          auto funcname = U("SayInfoFromDomain");
+         std::lock_guard<std::mutex> glock(instance_api_lock);
          reply[U("label")] = json_string(domain.ownNameText);
          reply[U("subjectkeys")] = json::value::array();
          if (recurse)
@@ -1455,6 +1459,7 @@ void handler::handle_get(http_request message)
                reply[U("subjects")][i] = json_subject(skey);
             reply[U("subjectkeys")][i++] = json_key(skey);
          }
+         drain_alerts_locked();
 
       } else if (path == U("/casekeys")) {
          // return json array of case labels (note: these are not rawlabels!)
@@ -1463,8 +1468,10 @@ void handler::handle_get(http_request message)
          if (handler::get_json_value(false, jvalue, querystringmap, U("subject"), reply, subjectkey)) {
             NGuiKey subject(subjectkey);
             try {
+               std::lock_guard<std::mutex> glock(instance_api_lock);
                auto cases = p_Port->SayCurrentCasesFromSubject(subject);
                reply[U("casekeys")] = json_array(cases.currentCaseKeys);
+               drain_alerts_locked();
             } catch (...) {
                stringstream msg;
                ucout << funcname << ": Invalid subject key provided in request" << endl;
@@ -1664,17 +1671,44 @@ void handler::handle_get(http_request message)
 
       } else if (path == U("/alerts")) {
          auto funcname = U("SayCachedAlerts");
-         auto alertlist = json::value::array();
-         int i = 0;
-         std::lock_guard<std::mutex> glock(instance_api_lock);
-         for (auto & a : alerts) {
-            alertlist[i] = json::value();
-            alertlist[i][U("id")] = json::value(a.first);
-            alertlist[i][U("message")] = json_string(a.second);
-            i++;
+         // Drain opportunistically if libEA is idle; never block behind in-flight
+         // libEA calls, since those holders call drain_alerts_locked() before unlocking.
+         if (instance_api_lock.try_lock()) {
+            std::lock_guard<std::mutex> api_lock(instance_api_lock, std::adopt_lock);
+            drain_alerts_locked();
          }
-         reply[U("alerts")] = alertlist;
-         compress = true;
+
+         AlertId_t after_id = 0;
+         bool has_after_id = handler::get_json_value(true, jvalue, querystringmap, U("after_id"), reply, after_id);
+         if (has_after_id == false && reply.has_field(U("error"))) {
+            ucout << funcname << ": " << reply[U("error")].as_string() << endl;
+            retval = status_codes::BadRequest;
+         } else {
+            auto alertlist = json::value::array();
+            int i = 0;
+            {
+               std::lock_guard<std::mutex> alock(alerts_lock);
+               auto iter = alerts.begin();
+               if (has_after_id && after_id < alertseq.load()) {
+                  iter = std::upper_bound(
+                     alerts.begin(),
+                     alerts.end(),
+                     after_id,
+                     [](AlertId_t id, const std::pair<AlertId_t, std::string>& entry) {
+                        return id < entry.first;
+                     }
+                  );
+               }
+               for (; iter != alerts.end(); ++iter) {
+                  alertlist[i] = json::value();
+                  alertlist[i][U("id")] = json::value(iter->first);
+                  alertlist[i][U("message")] = json_string(iter->second);
+                  i++;
+               }
+            }
+            reply[U("alerts")] = alertlist;
+            compress = true;
+         }
 
       } else {
          ucout << "Unrecognized GET path: " << match[3] << endl;
@@ -1722,9 +1756,10 @@ void handler::handle_post(http_request message)
       }
       auto path = match[3].str();
       if (path == U("/ctrl/singlestep")) {
+         std::lock_guard<std::mutex> glock(instance_api_lock);
          p_Port->SingleStepDomainOnTimeAndInputs();
-         update_seq();
-         //ucout << "SingleStepDomainOnTimeAndInputs() called" << endl;
+         drain_alerts_locked();
+         update_seq();         //ucout << "SingleStepDomainOnTimeAndInputs() called" << endl;
       } else if (path == U("/ctrl/shutdown")) {
          extern std::atomic<int> stop_main;   // tell the main loop that we want to shut down
          stop_main.store(1);
@@ -1737,6 +1772,7 @@ void handler::handle_post(http_request message)
    }
    reply[U("apiver")] = json::value(api);   // Always include the API version in the reply
    reply[U("seq")] = json::value(seq);      // Always include the sequence number
+   reply[U("alertseq")] = json::value(alertseq);
    //message.reply(retval, reply);
    http_response response (retval);
    response.headers().add(U("Cache-Control"), U("no-cache"));
@@ -1822,8 +1858,8 @@ void handler::handle_put(http_request message)
                   }
                   TRYAPI1(values,
                      p_Port->SetCoincidentInputsForSubject(dlist, subject);
-                     update_seq();
-                     stringstream msg;
+                     drain_alerts_locked();
+               update_seq();                     stringstream msg;
                      msg << U("added sample of ") << count << U(" channels");
                      reply[U("returncode")] = json::value(0);
                      reply[U("status")] = json::value(msg.str());
@@ -1929,9 +1965,10 @@ void handler::handle_put(http_request message)
                retval = status_codes::BadRequest;
             }
             if (retval == status_codes::OK) {
+               std::lock_guard<std::mutex> glock(instance_api_lock);
                p_Port->SingleStepDomainOnTimeAndInputs();
-               update_seq();
-            } else {
+               drain_alerts_locked();
+               update_seq();            } else {
                ucout << funcname << ": skipping SingleStep because of previous errors" << endl;
             }
          } else {
@@ -2005,7 +2042,10 @@ void handler::handle_put(http_request message)
                      // libEA owns the canonical input order. The request is
                      // named, but SetCoincidentInputsForSubject still needs an
                      // ordered vector of doubles in this exact sequence.
-                     points = p_Port->SayInputPointNameOrderExpectedBySubject(subject);
+                     {
+                        std::lock_guard<std::mutex> glock(instance_api_lock);
+                        points = p_Port->SayInputPointNameOrderExpectedBySubject(subject);
+                     }
                   } catch (...) {
                      stringstream msg;
                      msg << U("invalid subject key ") << subjectkey;
@@ -2055,9 +2095,12 @@ void handler::handle_put(http_request message)
             if (retval == status_codes::OK) {
                // Advance the model only after every subject's inputs for this
                // timestamp have been accepted.
-               p_Port->SingleStepDomainOnTimeAndInputs();
-               update_seq();
-            } else {
+               {
+                  std::lock_guard<std::mutex> glock(instance_api_lock);
+                  p_Port->SingleStepDomainOnTimeAndInputs();
+                  drain_alerts_locked();
+                  update_seq();
+               }            } else {
                ucout << funcname << ": skipping SingleStep because of previous errors" << endl;
             }
          } else {
@@ -2081,8 +2124,8 @@ void handler::handle_put(http_request message)
             auto casekey = NGuiKey(casekeykey);
             TRYAPI2(casekeykey, answer,
                returncode = p_Port->AnswerCaseWithZeroBasedOptionIndex(casekey, (size_t) answer);
-               update_seq();
-            );
+               drain_alerts_locked();
+               update_seq();            );
          } else {
             stringstream msg;
             ucout << funcname << ": " << reply[U("error")].as_string() << endl;
@@ -2101,15 +2144,15 @@ void handler::handle_put(http_request message)
                handler::get_json_value(false, jvalue, querystringmap, U("value"), reply, fpnvalue)) {
             TRYAPI2(knobkey, fpnvalue,
                returncode = p_Port->SetKnobToValue(NGuiKey(knobkey), fpnvalue);
-               update_seq();
-            );
+               drain_alerts_locked();
+               update_seq();            );
          } else if (handler::get_json_value(false, jvalue, querystringmap, U("key"), reply, knobkey) &&
                handler::get_json_value(false, jvalue, querystringmap, U("value"), reply, intvalue)) {
             fpnvalue = (GuiFpn_t) intvalue;
             TRYAPI2(knobkey, fpnvalue,
                returncode = p_Port->SetKnobToValue(NGuiKey(knobkey), fpnvalue);
-               update_seq();
-            );
+               drain_alerts_locked();
+               update_seq();            );
          } else {
             stringstream msg;
             ucout << funcname << ": " << reply[U("error")].as_string() << endl;
@@ -2127,8 +2170,8 @@ void handler::handle_put(http_request message)
                handler::get_json_value(false, jvalue, querystringmap, U("value"), reply, intvalue)) {
             TRYAPI2(hkey, intvalue,
                returncode = p_Port->SetModeOfHistogramToZeroBasedOptionIndex(NGuiKey(hkey), intvalue);
-               update_seq();
-            );
+               drain_alerts_locked();
+               update_seq();            );
          } else {
             stringstream msg;
             ucout << funcname << ": " << reply[U("error")].as_string() << endl;
@@ -2146,8 +2189,8 @@ void handler::handle_put(http_request message)
                handler::get_json_value(false, jvalue, querystringmap, U("value"), reply, intvalue)) {
             TRYAPI2(hkey, intvalue,
                returncode = p_Port->SetSpanOfHistogramToZeroBasedOptionIndex(NGuiKey(hkey), intvalue);
-               update_seq();
-            );
+               drain_alerts_locked();
+               update_seq();            );
          } else {
             stringstream msg;
             ucout << funcname << ": " << reply[U("error")].as_string() << endl;
@@ -2167,6 +2210,7 @@ void handler::handle_put(http_request message)
 done:
    reply[U("apiver")] = json::value(api);   // Always include the API version in the reply
    reply[U("seq")] = json::value(seq);      // Always include the sequence number in the reply
+   reply[U("alertseq")] = json::value(alertseq);
    //message.reply(retval, reply);
    http_response response (retval);
    response.headers().add(U("Cache-Control"), U("no-cache"));
@@ -2189,6 +2233,7 @@ void handler::handle_delete(http_request message)
    reply[U("error")] = json::value::string(U("Unrecognized DELETE path (" + uri.path() + ")"));
    reply[U("apiver")] = json::value(api);   // Always include the API version in the reply
    reply[U("seq")] = json::value(seq);      // Always include the sequence number in the reply
+   reply[U("alertseq")] = json::value(alertseq);
    //message.reply(retval, reply);
    http_response response (retval);
    response.headers().add(U("Cache-Control"), U("no-cache"));

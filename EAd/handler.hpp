@@ -4,12 +4,15 @@
 #include <regex>
 #include <mutex>
 #include <atomic>
+#include <deque>
 #include <map>
+#include <string>
+#include <utility>
 #include "stdafx.h"
 #include "exportCalls.hpp"
 
 #define DEFAULT_EVENTWAIT_SECONDS 30
-#define MAX_ALERT_BUFFER_SIZE 128
+#define MAX_ALERT_BUFFER_SIZE 1000
 
 typedef uint64_t AlertId_t;
 
@@ -38,6 +41,7 @@ class handler
       void handle_error(pplx::task<void>& t);
       pplx::task<bool> wait_for_event(uint64_t, unsigned int);
       void update_seq(void);
+      void drain_alerts_locked(void);
       // generate JSON objects from EA objects
       const web::json::value json_subject(const NGuiKey &, bool recurse = true);
       const web::json::value json_rulekit(const NGuiKey &, bool recurse = true);
@@ -66,9 +70,10 @@ class handler
       // Keep local copies of "UNCHANGING" EA information and precomputed lookup information
       GuiPackDomain_t domain;
 
-      // Keep a list of the last X alert messages. We don't have sessions so the clients
-      // will have to keep track of which ones they've seen.
-      std::map<AlertId_t, std::string> alerts;
+      // Keep a bounded FIFO ring buffer of the last MAX_ALERT_BUFFER_SIZE alerts.
+      // Clients track which monotonic alert IDs they have already displayed.
+      std::mutex alerts_lock;
+      std::deque<std::pair<AlertId_t, std::string>> alerts;
       std::atomic<AlertId_t> alertseq;  // id number for alerts
 
       // Since we don't currently have sessions, the client must keep track of the
