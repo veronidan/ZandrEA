@@ -10,74 +10,27 @@ from contextlib import nullcontext
 from datetime import datetime
 
 METADATA_COLUMNS = {"date", "time", "gtc"}
-CSV_COLUMN_MAP = {
-    "A1_Psas": {"subject": "AHU-1", "point": "Pressure_static_air_supply"},
-    "A1_Tao": {"subject": "AHU-1", "point": "Temperature_air_outside"},
-    "A1_Udm": {"subject": "AHU-1", "point": "Position_damper_mixingBox"},
-    "A1_Tam": {"subject": "AHU-1", "point": "Temperature_air_mixed"},
-    "A1_Tar": {"subject": "AHU-1", "point": "Temperature_air_return"},
-    "A1_Uvc": {"subject": "AHU-1", "point": "Position_valve_chw"},
-    "A1_Tas": {"subject": "AHU-1", "point": "Temperature_air_supply"},
-    "A1_TasSetpt": {"subject": "AHU-1", "point": "Temperature_air_supply_setpt"},
-    "A1_Bso": {"subject": "AHU-1", "point": "Binary_systemOccupied"},
-    "A1_Uvh": {"subject": "AHU-1", "point": "Position_valve_hw"},
-    "A1_Qas": {"subject": "AHU-1", "point": "FlowRateVolume_air_ahu"},
-    "A2_Psas": {"subject": "AHU-2", "point": "Pressure_static_air_supply"},
-    "A2_Tao": {"subject": "AHU-2", "point": "Temperature_air_outside"},
-    "A2_Udm": {"subject": "AHU-2", "point": "Position_damper_mixingBox"},
-    "A2_Tam": {"subject": "AHU-2", "point": "Temperature_air_mixed"},
-    "A2_Tar": {"subject": "AHU-2", "point": "Temperature_air_return"},
-    "A2_Uvc": {"subject": "AHU-2", "point": "Position_valve_chw"},
-    "A2_Tas": {"subject": "AHU-2", "point": "Temperature_air_supply"},
-    "A2_TasSetpt": {"subject": "AHU-2", "point": "Temperature_air_supply_setpt"},
-    "A2_Bso": {"subject": "AHU-2", "point": "Binary_systemOccupied"},
-    "A2_Uvh": {"subject": "AHU-2", "point": "Position_valve_hw"},
-    "A2_Qas": {"subject": "AHU-2", "point": "FlowRateVolume_air_ahu"},
-    "V1_Psai": {"subject": "VAV-1", "point": "Pressure_static_air_supply"},
-    "V1_Tai": {"subject": "VAV-1", "point": "Temperature_air_supply"},
-    "V1_Tad": {"subject": "VAV-1", "point": "Temperature_air_discharge"},
-    "V1_Taz": {"subject": "VAV-1", "point": "Temperature_air_zone"},
-    "V1_TazSetptHtg": {"subject": "VAV-1", "point": "Temperature_air_zone_setpt_htg"},
-    "V1_TazSetptClg": {"subject": "VAV-1", "point": "Temperature_air_zone_setpt_clg"},
-    "V1_Uvh": {"subject": "VAV-1", "point": "Position_valve_hw"},
-    "V1_Udd": {"subject": "VAV-1", "point": "Position_damper_vav"},
-    "V1_Qad": {"subject": "VAV-1", "point": "FlowRateVolume_air_vav"},
-    "V1_QadSetpt": {"subject": "VAV-1", "point": "FlowRateVolume_air_vav_setpt"},
-    "V1_Bzo": {"subject": "VAV-1", "point": "Binary_zoneOccupied"},
-    "V2_Psai": {"subject": "VAV-2", "point": "Pressure_static_air_supply"},
-    "V2_Tai": {"subject": "VAV-2", "point": "Temperature_air_supply"},
-    "V2_Tad": {"subject": "VAV-2", "point": "Temperature_air_discharge"},
-    "V2_Taz": {"subject": "VAV-2", "point": "Temperature_air_zone"},
-    "V2_TazSetptHtg": {"subject": "VAV-2", "point": "Temperature_air_zone_setpt_htg"},
-    "V2_TazSetptClg": {"subject": "VAV-2", "point": "Temperature_air_zone_setpt_clg"},
-    "V2_Uvh": {"subject": "VAV-2", "point": "Position_valve_hw"},
-    "V2_Udd": {"subject": "VAV-2", "point": "Position_damper_vav"},
-    "V2_Qad": {"subject": "VAV-2", "point": "FlowRateVolume_air_vav"},
-    "V2_QadSetpt": {"subject": "VAV-2", "point": "FlowRateVolume_air_vav_setpt"},
-    "V2_Bzo": {"subject": "VAV-2", "point": "Binary_zoneOccupied"},
-    "V3_Psai": {"subject": "VAV-3", "point": "Pressure_static_air_supply"},
-    "V3_Tai": {"subject": "VAV-3", "point": "Temperature_air_supply"},
-    "V3_Tad": {"subject": "VAV-3", "point": "Temperature_air_discharge"},
-    "V3_Taz": {"subject": "VAV-3", "point": "Temperature_air_zone"},
-    "V3_TazSetptHtg": {"subject": "VAV-3", "point": "Temperature_air_zone_setpt_htg"},
-    "V3_TazSetptClg": {"subject": "VAV-3", "point": "Temperature_air_zone_setpt_clg"},
-    "V3_Uvh": {"subject": "VAV-3", "point": "Position_valve_hw"},
-    "V3_Udd": {"subject": "VAV-3", "point": "Position_damper_vav"},
-    "V3_Qad": {"subject": "VAV-3", "point": "FlowRateVolume_air_vav"},
-    "V3_QadSetpt": {"subject": "VAV-3", "point": "FlowRateVolume_air_vav_setpt"},
-    "V3_Bzo": {"subject": "VAV-3", "point": "Binary_zoneOccupied"},
-    "V4_Psai": {"subject": "VAV-4", "point": "Pressure_static_air_supply"},
-    "V4_Tai": {"subject": "VAV-4", "point": "Temperature_air_supply"},
-    "V4_Tad": {"subject": "VAV-4", "point": "Temperature_air_discharge"},
-    "V4_Taz": {"subject": "VAV-4", "point": "Temperature_air_zone"},
-    "V4_TazSetptHtg": {"subject": "VAV-4", "point": "Temperature_air_zone_setpt_htg"},
-    "V4_TazSetptClg": {"subject": "VAV-4", "point": "Temperature_air_zone_setpt_clg"},
-    "V4_Uvh": {"subject": "VAV-4", "point": "Position_valve_hw"},
-    "V4_Udd": {"subject": "VAV-4", "point": "Position_damper_vav"},
-    "V4_Qad": {"subject": "VAV-4", "point": "FlowRateVolume_air_vav"},
-    "V4_QadSetpt": {"subject": "VAV-4", "point": "FlowRateVolume_air_vav_setpt"},
-    "V4_Bzo": {"subject": "VAV-4", "point": "Binary_zoneOccupied"},
-}
+
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+COLUMN_MAP_PATH = os.path.join(SCRIPT_DIR, "testdata", "ibal-ahu-vav-column-map.json")
+
+
+def load_mapping_file(filename):
+    with open(filename) as mapping_file:
+        mapping = json.load(mapping_file)
+    if not isinstance(mapping, dict):
+        raise ValueError("mapping file must contain an object")
+    for subject, point_map in mapping.items():
+        if not isinstance(point_map, dict):
+            raise ValueError(f"mapping for subject {subject!r} must be an object")
+        for point, column in point_map.items():
+            if not isinstance(point, str) or not isinstance(column, str):
+                raise ValueError(
+                    f"mapping for subject {subject!r} must map point names to "
+                    "CSV column names"
+                )
+    return mapping
+
 
 
 def parse_args():
@@ -143,6 +96,12 @@ validated against the backend /contracts document before upload.
         type=int,
         help="Stop after this many CSV data rows per file",
     )
+    cli.add_argument(
+        "--timeout",
+        type=float,
+        default=float(os.getenv("EA_TIMEOUT", "30")),
+        help="HTTP request timeout in seconds (EA_TIMEOUT; default: 30)",
+    )
     return cli.parse_args()
 
 
@@ -155,18 +114,73 @@ def base_url(args):
 
 
 class RestClient:
-    def __init__(self, baseurl, max_seen_alerts=1000):
-        self.baseurl = baseurl
-        self.headers = {"Content-Type": "application/json"}
-        self.seen_alerts = {}
-        self.max_seen_alerts = max_seen_alerts
-
-    def request(self, method, path, **kwargs):
+    def __init__(self, baseurl, max_seen_alerts=1000, timeout=30.0):
         import requests
 
-        response = requests.request(
-            method, f"{self.baseurl}{path}", headers=self.headers, **kwargs
+        if max_seen_alerts < 1:
+            raise ValueError("max_seen_alerts must be at least 1")
+        if timeout is not None and timeout <= 0:
+            raise ValueError("timeout must be greater than 0")
+
+        self.baseurl = baseurl
+        self.headers = {"Content-Type": "application/json"}
+        self.timeout = timeout
+        self.session = requests.Session()
+        self.session.headers.update(self.headers)
+
+        self.seen_alerts = {}
+        self.max_seen_alerts = max_seen_alerts
+        self.last_seq = None
+        self.last_alert_id = None
+        self.last_alertseq = None
+        self._step_alertseq = None
+
+    def close(self):
+        self.session.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        self.close()
+        return False
+
+    @staticmethod
+    def _is_int(value):
+        return isinstance(value, int) and not isinstance(value, bool)
+
+    def _reset_alert_cursor(self):
+        self.seen_alerts.clear()
+        self.last_alert_id = None
+        self.last_alertseq = None
+        self._step_alertseq = None
+
+    def _observe_server_counters(self, payload):
+        if not isinstance(payload, dict):
+            return False
+        server_seq = payload.get("seq")
+        server_alertseq = payload.get("alertseq")
+        restarted = (
+            (
+                self._is_int(server_seq)
+                and self.last_seq is not None
+                and server_seq < self.last_seq
+            )
+            or (
+                self._is_int(server_alertseq)
+                and self.last_alertseq is not None
+                and server_alertseq < self.last_alertseq
+            )
         )
+        if restarted:
+            self._reset_alert_cursor()
+        if self._is_int(server_seq):
+            self.last_seq = server_seq
+        return restarted
+
+    def request(self, method, path, **kwargs):
+        kwargs.setdefault("timeout", self.timeout)
+        response = self.session.request(method, f"{self.baseurl}{path}", **kwargs)
         if not 200 <= response.status_code <= 299:
             raise RuntimeError(
                 f"{method} {path} failed with HTTP {response.status_code}: {response.text}"
@@ -174,11 +188,17 @@ class RestClient:
         return response
 
     def get_contracts(self):
-        return self.request("GET", "/contracts").json()
+        payload = self.request("GET", "/contracts").json()
+        self._observe_server_counters(payload)
+        return payload
 
     def sample_time_step(self, timestamp, values_by_subject):
         body = {"time": timestamp, "values_by_subject": values_by_subject}
-        return self.request("PUT", "/ctrl/sampletimestep-named", json=body).json()
+        payload = self.request("PUT", "/ctrl/sampletimestep-named", json=body).json()
+        self._observe_server_counters(payload)
+        alertseq = payload.get("alertseq") if isinstance(payload, dict) else None
+        self._step_alertseq = alertseq if self._is_int(alertseq) else None
+        return payload
 
     def _alert_key(self, alert):
         if isinstance(alert, dict):
@@ -187,21 +207,67 @@ class RestClient:
             return json.dumps(alert, sort_keys=True)
         return str(alert)
 
-    def new_alerts_then_clear(self):
-        alerts = self.request("GET", "/alerts").json().get("alerts", [])
+    def new_alerts_then_clear(self, force=False):
+        step_alertseq = self._step_alertseq
+        self._step_alertseq = None
+
+        if (
+            not force
+            and self.last_alertseq is not None
+            and step_alertseq is not None
+            and step_alertseq == self.last_alertseq
+        ):
+            return []
+
+        params = (
+            {"after_id": self.last_alert_id}
+            if self.last_alert_id is not None
+            else None
+        )
+        payload = self.request("GET", "/alerts", params=params).json()
+        restarted = self._observe_server_counters(payload)
+        if restarted and params is not None:
+            payload = self.request("GET", "/alerts").json()
+            self._observe_server_counters(payload)
+
+        prev_alertseq = self.last_alertseq
+        server_alertseq = payload.get("alertseq") if isinstance(payload, dict) else None
+        if self._is_int(server_alertseq):
+            self.last_alertseq = server_alertseq
+
+        alerts = payload.get("alerts", []) if isinstance(payload, dict) else []
         if not alerts:
             return []
 
+        expected_next_id = (
+            self.last_alert_id + 1
+            if self.last_alert_id is not None
+            else None
+        )
+        if expected_next_id is not None:
+            first_alert = alerts[0]
+            first_id = first_alert.get("id") if isinstance(first_alert, dict) else None
+            if self._is_int(first_id) and first_id > expected_next_id:
+                dropped = first_id - expected_next_id
+                print(
+                    f"WARNING: {dropped} alert(s) were evicted from the server buffer "
+                    f"before polling (ids {expected_next_id}..{first_id - 1})",
+                    file=sys.stderr,
+                )
+
         new_alerts = []
-        # Never cap below the current active batch size, preventing repeat-print thrashing
-        # while handler.cpp still retains alerts for the JS/React GUI
         effective_cap = max(self.max_seen_alerts, len(alerts))
 
         for alert in alerts:
+            alert_id = alert.get("id") if isinstance(alert, dict) else None
+            if self._is_int(alert_id) and (
+                self.last_alert_id is None or alert_id > self.last_alert_id
+            ):
+                self.last_alert_id = alert_id
+
             key = self._alert_key(alert)
 
             if key in self.seen_alerts:
-                # Refresh insertion order so still-active server alerts are not evicted early
                 self.seen_alerts[key] = self.seen_alerts.pop(key)
             else:
                 while len(self.seen_alerts) >= effective_cap:
@@ -251,64 +317,56 @@ def discover_subjects_from_contracts(contract_doc):
     return subjects
 
 
-def build_column_map(fieldnames, subjects_by_name):
+def build_column_map(fieldnames, subjects_by_name, mapping):
     if not fieldnames:
         raise ValueError("CSV file has no header")
+    fieldnames = set(fieldnames)
 
     column_map = {}
-    seen_by_subject = {}
-    expected_by_subject = {}
-    for column in fieldnames:
-        if column in METADATA_COLUMNS:
-            continue
-        adapter = CSV_COLUMN_MAP.get(column)
-        if adapter is None:
-            raise ValueError(
-                f"CSV column {column!r} is not listed in the CSV adapter map"
-            )
-        subject_name = adapter["subject"]
-        point = adapter["point"]
+    for subject_name, point_map in mapping.items():
         subject_contract = subjects_by_name.get(subject_name)
         if subject_contract is None:
             raise ValueError(
-                f"CSV column {column!r} maps to subject {subject_name!r}, "
+                f"mapping references subject {subject_name!r}, "
                 "but /contracts does not list that subject"
             )
+
         subject = subject_contract["subject"]
         contract = subject_contract["contract"]
-        if point not in contract.get("points", []):
-            raise ValueError(
-                f"CSV column {column!r} maps to point {point!r}, but subject "
-                f"{subject_name!r} does not list that point in /contracts"
-            )
-        subject_key = subject["key"]
-        column_map[column] = {"subject": subject, "point": point}
-        seen_by_subject.setdefault(subject_key, set()).add(column)
-        expected_by_subject.setdefault(
-            subject_key,
-            {
-                mapped_column
-                for mapped_column, mapped in CSV_COLUMN_MAP.items()
-                if mapped["subject"] == subject_name
-                and mapped["point"] in contract.get("points", [])
-            },
-        )
+        expected_points = set(contract.get("points", []))
+        mapped_points = set(point_map)
 
-    missing = {}
-    for subject_key, expected_columns in expected_by_subject.items():
-        missing_columns = sorted(
-            expected_columns - seen_by_subject.get(subject_key, set())
-        )
-        if missing_columns:
-            missing[subject_key] = missing_columns
-    if missing:
-        details = "; ".join(
-            f"subject {subject}: {', '.join(columns)}"
-            for subject, columns in sorted(missing.items())
-        )
-        raise ValueError(
-            f"CSV header missing required columns listed by the CSV adapter map: {details}"
-        )
+        unknown_points = sorted(mapped_points - expected_points)
+        if unknown_points:
+            raise ValueError(
+                f"mapping for subject {subject_name!r} references points not listed "
+                f"in /contracts: {', '.join(unknown_points)}"
+            )
+
+        missing_points = sorted(expected_points - mapped_points)
+        if missing_points:
+            raise ValueError(
+                f"mapping for subject {subject_name!r} is missing required points "
+                f"from /contracts: {', '.join(missing_points)}"
+            )
+
+        for point, column in point_map.items():
+            if column not in fieldnames:
+                raise ValueError(
+                    f"mapping for subject {subject_name!r} point {point!r} uses "
+                    f"CSV column {column!r}, but that column is not in the file"
+                )
+            if column in column_map:
+                previous = column_map[column]
+                raise ValueError(
+                    f"CSV column {column!r} is mapped more than once "
+                    f"({previous['subject']['name']}:{previous['point']} and "
+                    f"{subject_name}:{point})"
+                )
+            column_map[column] = {"subject": subject, "point": point}
+
+    if not column_map:
+        raise ValueError("CSV mapping did not produce any sample columns")
 
     return column_map
 
@@ -397,7 +455,7 @@ def run_rows(filename, rows, column_map, args, client, override_timestamp):
             client.sample_time_step(ts, values_by_subject)
 
         if not args.dry_run:
-            for alert in client.new_alerts_then_clear():
+            for alert in client.new_alerts_then_clear(force=(args.interval > 0)):
                 print(alert.get("message", alert) if isinstance(alert, dict) else alert)
 
         rows_processed += 1
@@ -429,46 +487,52 @@ def report_cases(client, subjectkeys):
 
 def main():
     args = parse_args()
-    client = RestClient(base_url(args))
+    with RestClient(base_url(args), timeout=args.timeout) as client:
+        contract_doc = client.get_contracts()
+        subjectkeys = [
+            subject["key"]
+            for subject in contract_doc.get("subjects", [])
+            if "key" in subject
+        ]
+        subjects_by_name = discover_subjects_from_contracts(contract_doc)
 
-    contract_doc = client.get_contracts()
-    subjectkeys = [
-        subject["key"]
-        for subject in contract_doc.get("subjects", [])
-        if "key" in subject
-    ]
-    subjects_by_name = discover_subjects_from_contracts(contract_doc)
+        column_mapping = load_mapping_file(COLUMN_MAP_PATH)
 
-    override_timestamp = None
-    if args.time == "now":
-        override_timestamp = int(time.time())
-    elif args.time is not None:
-        override_timestamp = parse_timestamp(args.time)
+        override_timestamp = None
+        if args.time == "now":
+            override_timestamp = int(time.time())
+        elif args.time is not None:
+            override_timestamp = parse_timestamp(args.time)
 
-    while True:
-        for filename in args.filenames:
-            fieldnames, rows = read_csv_rows(filename)
-            column_map = build_column_map(fieldnames, subjects_by_name)
+        while True:
+            for filename in args.filenames:
+                fieldnames, rows = read_csv_rows(filename)
+                column_map = build_column_map(fieldnames, subjects_by_name, column_mapping)
 
-            override_timestamp = run_rows(
-                filename,
-                rows,
-                column_map,
-                args,
-                client,
-                override_timestamp,
-            )
+                override_timestamp = run_rows(
+                    filename,
+                    rows,
+                    column_map,
+                    args,
+                    client,
+                    override_timestamp,
+                )
 
-        if not args.loop:
-            break
+            if not args.loop:
+                break
 
-    if not args.dry_run:
-        report_cases(client, subjectkeys)
+        if not args.dry_run:
+            for alert in client.new_alerts_then_clear(force=True):
+                print(alert.get("message", alert) if isinstance(alert, dict) else alert)
+            report_cases(client, subjectkeys)
 
 
 if __name__ == "__main__":
     try:
         main()
+    except KeyboardInterrupt:
+        print("\\nStopped by user.", file=sys.stderr)
+        sys.exit(130)
     except Exception as err:
         print(f"ERROR: {err}", file=sys.stderr)
         sys.exit(1)
