@@ -27,22 +27,13 @@ To run the python tests, you'll need to install `requests` and `python3-dateutil
 python3 -m pip install requests python3-dateutil
 ```
 
-## Pushing test data
-The most useful scripts can be used to push test data up into the DLL via the REST server.
-
-| ead-functest-combined.py | Simple script to push the original 192-sample dataset as fast as possible |
-| ead-push-date-time-ahu-vav-from-csv.py | Script to push Mike Galler's full-day datasets. Highly configurable. Run with `--help` for full set of command line options and description. |
-
 ### Test data files
 Test data files are stored in the `testdata` directory.
-
-Currently I only have one set of actual test data as provided by Mike Galler. It has known faults. Use the `.csv` file as input to the `ead-push-date-time-ahu-vav-from-csv.py` script. The known faults are described in the corresponding text file.
 
 There are also minimal test data sets for testing missing and invalid data point display.
 
 ### Simulated real time data
-You can use the script with options and the full-day test data file to simulate real time data.
-
+Use the script by setting options as desired and naming the a data (.csv) file. For example, to run the application through a .csv file of data recorded at a 60 s sampling rate faster-than-real-time( e.g., at 60X the actual rate), apply options as follows:
 ```
-./ead-push-date-time-ahu-vav-from-csv.py --loop --time now --timestep 60 --interval 60 testdata/Full_day_test_data_1AHU_2VAV_with_faults_190823.csv
+./ead-run-app-upon-csv.py --loop --time now --timestep 60 --interval 1 <data file name>.csv
 ```

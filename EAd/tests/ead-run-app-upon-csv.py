@@ -1,51 +1,4 @@
 #!/usr/bin/env python3
-"""Push generic CSV samples to the ZandrEA REST server.
-
-The driver reads CSV rows, maps CSV columns to ZandrEA subject point names,
-validates the mapping against ``GET /contracts``, and uploads each row through
-``PUT /ctrl/sampletimestep-named``.
-
-CSV formatting mode 1: encoded column names
-
-    Use one CSV column per subject point. Each sample column header must be
-    encoded as ``subject:point`` where ``subject`` is the configured subject
-    name from ``/contracts`` and ``point`` is one of the point names in that
-    subject's contract.
-
-    Example header:
-
-        date,time,VAV-1:Temperature_air_zone,VAV-1:FlowRateVolume_air_vav
-
-CSV formatting mode 2: mapping file
-
-    Pass ``--mapping-file mapping.json``. The mapping file must be JSON with
-    subject names at the top level, point names under each subject, and CSV
-    column names as values:
-
-        {
-          "VAV-1": {
-            "Temperature_air_zone": "zone_temp",
-            "FlowRateVolume_air_vav": "airflow"
-          }
-        }
-
-    In this mode CSV headers can be any source-specific names, as long as the
-    mapping file points each required ZandrEA point to the correct CSV column.
-
-Timestamps:
-
-    By default each row must include ``date`` and ``time`` columns. Use
-    ``--time now`` or ``--time TIMESTAMP`` to override the first timestamp and
-    ``--timestep`` to increment subsequent rows.
-
-Examples:
-
-    uv run --with requests --with python-dateutil python \\
-      EAd/tests/ead-push-csv-generic.py samples.csv --dry-run
-
-    uv run --with requests --with python-dateutil python \\
-      EAd/tests/ead-push-csv-generic.py samples.csv --mapping-file mapping.json
-"""
 
 import argparse
 import csv
@@ -56,32 +9,40 @@ import time
 from contextlib import nullcontext
 from datetime import datetime
 
-
 METADATA_COLUMNS = {"date", "time", "gtc"}
+
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+COLUMN_MAP_PATH = os.path.join(SCRIPT_DIR, "testdata", "map-afddSubject-to-data-ibal.json")
+
+
+def load_mapping_file(filename):
+    with open(filename) as mapping_file:
+        mapping = json.load(mapping_file)
+    if not isinstance(mapping, dict):
+        raise ValueError("mapping file must contain an object")
+    for subject, point_map in mapping.items():
+        if not isinstance(point_map, dict):
+            raise ValueError(f"mapping for subject {subject!r} must be an object")
+        for point, column in point_map.items():
+            if not isinstance(point, str) or not isinstance(column, str):
+                raise ValueError(
+                    f"mapping for subject {subject!r} must map point names to "
+                    "CSV column names"
+                )
+    return mapping
+
 
 
 def parse_args():
     cli = argparse.ArgumentParser(
-        description="Push generic CSV samples to the EA REST server.",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog=__doc__,
+        description="Push data from CSV file to EA backend API via the EA REST server.",
+        epilog="""
+JSON argument maps each AFDD subject name/point name to a CSV column name, then
+validated against the backend /contracts document before upload.
+""",
     )
     cli.add_argument(
         "filenames", help="Name of the CSV file(s) to load (- for stdin)", nargs="+"
-    )
-    cli.add_argument(
-        "-m",
-        "--mapping-file",
-        help=(
-            "JSON mapping file shaped as "
-            "{subject: {point: csv_column_name}}. If omitted, CSV headers must "
-            "be encoded as subject:point."
-        ),
-    )
-    cli.add_argument(
-        "--column-separator",
-        default=":",
-        help="Separator for encoded subject:point CSV headers (default ':')",
     )
     cli.add_argument("-l", "--loop", help="Repeat forever", action="store_true")
     cli.add_argument(
@@ -135,6 +96,12 @@ def parse_args():
         type=int,
         help="Stop after this many CSV data rows per file",
     )
+    cli.add_argument(
+        "--timeout",
+        type=float,
+        default=float(os.getenv("EA_TIMEOUT", "30")),
+        help="HTTP request timeout in seconds (EA_TIMEOUT; default: 30)",
+    )
     return cli.parse_args()
 
 
@@ -147,16 +114,73 @@ def base_url(args):
 
 
 class RestClient:
-    def __init__(self, baseurl):
-        self.baseurl = baseurl
-        self.headers = {"Content-Type": "application/json"}
-
-    def request(self, method, path, **kwargs):
+    def __init__(self, baseurl, max_seen_alerts=1000, timeout=30.0):
         import requests
 
-        response = requests.request(
-            method, f"{self.baseurl}{path}", headers=self.headers, **kwargs
+        if max_seen_alerts < 1:
+            raise ValueError("max_seen_alerts must be at least 1")
+        if timeout is not None and timeout <= 0:
+            raise ValueError("timeout must be greater than 0")
+
+        self.baseurl = baseurl
+        self.headers = {"Content-Type": "application/json"}
+        self.timeout = timeout
+        self.session = requests.Session()
+        self.session.headers.update(self.headers)
+
+        self.seen_alerts = {}
+        self.max_seen_alerts = max_seen_alerts
+        self.last_seq = None
+        self.last_alert_id = None
+        self.last_alertseq = None
+        self._step_alertseq = None
+
+    def close(self):
+        self.session.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        self.close()
+        return False
+
+    @staticmethod
+    def _is_int(value):
+        return isinstance(value, int) and not isinstance(value, bool)
+
+    def _reset_alert_cursor(self):
+        self.seen_alerts.clear()
+        self.last_alert_id = None
+        self.last_alertseq = None
+        self._step_alertseq = None
+
+    def _observe_server_counters(self, payload):
+        if not isinstance(payload, dict):
+            return False
+        server_seq = payload.get("seq")
+        server_alertseq = payload.get("alertseq")
+        restarted = (
+            (
+                self._is_int(server_seq)
+                and self.last_seq is not None
+                and server_seq < self.last_seq
+            )
+            or (
+                self._is_int(server_alertseq)
+                and self.last_alertseq is not None
+                and server_alertseq < self.last_alertseq
+            )
         )
+        if restarted:
+            self._reset_alert_cursor()
+        if self._is_int(server_seq):
+            self.last_seq = server_seq
+        return restarted
+
+    def request(self, method, path, **kwargs):
+        kwargs.setdefault("timeout", self.timeout)
+        response = self.session.request(method, f"{self.baseurl}{path}", **kwargs)
         if not 200 <= response.status_code <= 299:
             raise RuntimeError(
                 f"{method} {path} failed with HTTP {response.status_code}: {response.text}"
@@ -164,14 +188,96 @@ class RestClient:
         return response
 
     def get_contracts(self):
-        return self.request("GET", "/contracts").json()
+        payload = self.request("GET", "/contracts").json()
+        self._observe_server_counters(payload)
+        return payload
 
     def sample_time_step(self, timestamp, values_by_subject):
         body = {"time": timestamp, "values_by_subject": values_by_subject}
-        return self.request("PUT", "/ctrl/sampletimestep-named", json=body).json()
+        payload = self.request("PUT", "/ctrl/sampletimestep-named", json=body).json()
+        self._observe_server_counters(payload)
+        alertseq = payload.get("alertseq") if isinstance(payload, dict) else None
+        self._step_alertseq = alertseq if self._is_int(alertseq) else None
+        return payload
 
-    def new_alerts_then_clear(self):
-        return self.request("GET", "/alerts").json().get("alerts", [])
+    def _alert_key(self, alert):
+        if isinstance(alert, dict):
+            if "id" in alert:
+                return alert["id"]
+            return json.dumps(alert, sort_keys=True)
+        return str(alert)
+
+    def new_alerts_then_clear(self, force=False):
+        step_alertseq = self._step_alertseq
+        self._step_alertseq = None
+
+        if (
+            not force
+            and self.last_alertseq is not None
+            and step_alertseq is not None
+            and step_alertseq == self.last_alertseq
+        ):
+            return []
+
+        params = (
+            {"after_id": self.last_alert_id}
+            if self.last_alert_id is not None
+            else None
+        )
+        payload = self.request("GET", "/alerts", params=params).json()
+        restarted = self._observe_server_counters(payload)
+        if restarted and params is not None:
+            payload = self.request("GET", "/alerts").json()
+            self._observe_server_counters(payload)
+
+        prev_alertseq = self.last_alertseq
+        server_alertseq = payload.get("alertseq") if isinstance(payload, dict) else None
+        if self._is_int(server_alertseq):
+            self.last_alertseq = server_alertseq
+
+        alerts = payload.get("alerts", []) if isinstance(payload, dict) else []
+        if not alerts:
+            return []
+
+        expected_next_id = (
+            self.last_alert_id + 1
+            if self.last_alert_id is not None
+            else None
+        )
+        if expected_next_id is not None:
+            first_alert = alerts[0]
+            first_id = first_alert.get("id") if isinstance(first_alert, dict) else None
+            if self._is_int(first_id) and first_id > expected_next_id:
+                dropped = first_id - expected_next_id
+                print(
+                    f"WARNING: {dropped} alert(s) were evicted from the server buffer "
+                    f"before polling (ids {expected_next_id}..{first_id - 1})",
+                    file=sys.stderr,
+                )
+
+        new_alerts = []
+        effective_cap = max(self.max_seen_alerts, len(alerts))
+
+        for alert in alerts:
+            alert_id = alert.get("id") if isinstance(alert, dict) else None
+            if self._is_int(alert_id) and (
+                self.last_alert_id is None or alert_id > self.last_alert_id
+            ):
+                self.last_alert_id = alert_id
+
+            key = self._alert_key(alert)
+
+            if key in self.seen_alerts:
+                self.seen_alerts[key] = self.seen_alerts.pop(key)
+            else:
+                while len(self.seen_alerts) >= effective_cap:
+                    oldest_key = next(iter(self.seen_alerts))
+                    del self.seen_alerts[oldest_key]
+
+                self.seen_alerts[key] = alert
+                new_alerts.append(alert)
+
+        return new_alerts
 
     def case_keys(self, subject):
         return (
@@ -184,24 +290,6 @@ class RestClient:
         return self.request(
             "GET", "/case", json={"key": case_key, "subject": subject}
         ).json()
-
-
-def load_mapping_file(filename):
-    if filename is None:
-        return None
-    with open(filename) as mapping_file:
-        mapping = json.load(mapping_file)
-    if not isinstance(mapping, dict):
-        raise ValueError("mapping file must contain an object")
-    for subject, point_map in mapping.items():
-        if not isinstance(point_map, dict):
-            raise ValueError(f"mapping for subject {subject!r} must be an object")
-        for point, column in point_map.items():
-            if not isinstance(point, str) or not isinstance(column, str):
-                raise ValueError(
-                    f"mapping for subject {subject!r} must map point names to CSV column names"
-                )
-    return mapping
 
 
 def discover_subjects_from_contracts(contract_doc):
@@ -227,24 +315,6 @@ def discover_subjects_from_contracts(contract_doc):
     if not subjects:
         raise RuntimeError("/contracts did not provide any subjects")
     return subjects
-
-
-def build_mapping_from_encoded_headers(fieldnames, subjects_by_name, separator):
-    mapping = {}
-    for column in fieldnames:
-        if column in METADATA_COLUMNS:
-            continue
-        if separator not in column:
-            raise ValueError(
-                f"CSV column {column!r} is not metadata and is not encoded as subject{separator}point"
-            )
-        subject_name, point = column.split(separator, 1)
-        if not subject_name or not point:
-            raise ValueError(
-                f"CSV column {column!r} must be encoded as subject{separator}point"
-            )
-        mapping.setdefault(subject_name, {})[point] = column
-    return mapping
 
 
 def build_column_map(fieldnames, subjects_by_name, mapping):
@@ -367,14 +437,6 @@ def read_csv_rows(filename):
         return reader.fieldnames, list(reader)
 
 
-def mapping_for_file(fieldnames, args, subjects_by_name, file_mapping):
-    if file_mapping is not None:
-        return file_mapping
-    return build_mapping_from_encoded_headers(
-        fieldnames, subjects_by_name, args.column_separator
-    )
-
-
 def run_rows(filename, rows, column_map, args, client, override_timestamp):
     rows_processed = 0
     for linenum, row in enumerate(rows, start=2):
@@ -392,6 +454,10 @@ def run_rows(filename, rows, column_map, args, client, override_timestamp):
         else:
             client.sample_time_step(ts, values_by_subject)
 
+        if not args.dry_run:
+            for alert in client.new_alerts_then_clear(force=(args.interval > 0)):
+                print(alert.get("message", alert) if isinstance(alert, dict) else alert)
+
         rows_processed += 1
         print(f"Single step {rows_processed} taken for timestamp {ts}")
 
@@ -400,10 +466,6 @@ def run_rows(filename, rows, column_map, args, client, override_timestamp):
 
         if args.interval > 0:
             time.sleep(args.interval)
-
-        if not args.dry_run:
-            for alert in client.new_alerts_then_clear():
-                print(alert.get("message", alert))
 
     return override_timestamp
 
@@ -425,48 +487,52 @@ def report_cases(client, subjectkeys):
 
 def main():
     args = parse_args()
-    client = RestClient(base_url(args))
-    file_mapping = load_mapping_file(args.mapping_file)
+    with RestClient(base_url(args), timeout=args.timeout) as client:
+        contract_doc = client.get_contracts()
+        subjectkeys = [
+            subject["key"]
+            for subject in contract_doc.get("subjects", [])
+            if "key" in subject
+        ]
+        subjects_by_name = discover_subjects_from_contracts(contract_doc)
 
-    contract_doc = client.get_contracts()
-    subjectkeys = [
-        subject["key"]
-        for subject in contract_doc.get("subjects", [])
-        if "key" in subject
-    ]
-    subjects_by_name = discover_subjects_from_contracts(contract_doc)
+        column_mapping = load_mapping_file(COLUMN_MAP_PATH)
 
-    override_timestamp = None
-    if args.time == "now":
-        override_timestamp = int(time.time())
-    elif args.time is not None:
-        override_timestamp = parse_timestamp(args.time)
+        override_timestamp = None
+        if args.time == "now":
+            override_timestamp = int(time.time())
+        elif args.time is not None:
+            override_timestamp = parse_timestamp(args.time)
 
-    while True:
-        for filename in args.filenames:
-            fieldnames, rows = read_csv_rows(filename)
-            mapping = mapping_for_file(fieldnames, args, subjects_by_name, file_mapping)
-            column_map = build_column_map(fieldnames, subjects_by_name, mapping)
+        while True:
+            for filename in args.filenames:
+                fieldnames, rows = read_csv_rows(filename)
+                column_map = build_column_map(fieldnames, subjects_by_name, column_mapping)
 
-            override_timestamp = run_rows(
-                filename,
-                rows,
-                column_map,
-                args,
-                client,
-                override_timestamp,
-            )
+                override_timestamp = run_rows(
+                    filename,
+                    rows,
+                    column_map,
+                    args,
+                    client,
+                    override_timestamp,
+                )
 
-        if not args.loop:
-            break
+            if not args.loop:
+                break
 
-    if not args.dry_run:
-        report_cases(client, subjectkeys)
+        if not args.dry_run:
+            for alert in client.new_alerts_then_clear(force=True):
+                print(alert.get("message", alert) if isinstance(alert, dict) else alert)
+            report_cases(client, subjectkeys)
 
 
 if __name__ == "__main__":
     try:
         main()
+    except KeyboardInterrupt:
+        print("\\nStopped by user.", file=sys.stderr)
+        sys.exit(130)
     except Exception as err:
         print(f"ERROR: {err}", file=sys.stderr)
         sys.exit(1)

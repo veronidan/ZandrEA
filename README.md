@@ -10,7 +10,7 @@ Anyone wanting to learn more about ZandrEA and its application to AFDD research 
 
 ## A Historical Note
 
-The moniker "EA" preceded the final name "ZandrEA" given to the project, being at that time an abbreviation of "Expert Assistant". Any association of "EA" to an abbreviation is now deprecated. It remains as a convenient short tag, however, used extensively throughout the ZandrEA codebase and TN-2337 to encompass parts of ZandrEA in the founding NIST contribution. EA should be understood to refer to an evolving state machine and expert system presently the core of what will be a more broadly-faceted codebase for ZandrEA.
+The moniker "EA" preceded the final name "ZandrEA" given to the project, being at that time an abbreviation of "Expert Assistant". Any association of "EA" to an abbreviation is now deprecated. "EA" remains as a convenient short tag, however, used extensively throughout the ZandrEA codebase and TN-2337 to encompass the parts of ZandrEA in the founding NIST contribution. EA (no quotes) should be understood to refer to an AFDD state machine and expert system that continues to be improved but remains the computational core of what will become a more versatile codebase for ZandrEA.
 
 ## Implementation Overview
 
@@ -62,18 +62,18 @@ Any host that can run Docker (or Docker Desktop) should be able to build and run
 
 ## Overview of ZandrEA containerization
 
-A build of ZandrEA results in five Docker containers orchestrated by docker-compose:
-- `ea-rest` is the core REST server component that houses all the EA functionality and wraps it with a REST server.
-- `ea-webapp` is a React single page (web) application to serve as the user interface and front end.
-- `ea-bacnet` is the Python bacnet code to collect data from bacnet devices and push it to the REST server
+A build of ZandrEA results in five Docker services orchestrated by docker-compose:
+- `rest` is the core REST server component that houses all the EA functionality and wraps it with a REST server.
+- `webapp` is a React single page (web) application to serve as the user interface and front end.
+- `bacnet` is a non-functional service being developed to collect sensor readings from a building automation system (BAS) as real-time data to pass to the REST server.
 - `ea-proxy` is a Traefik server running as a reverse proxy for the `ea-rest` and `ea-webapp` containers.
+- `experior` will support future experimental AFDD algorithms accessing the same data and GUI elements as does the core (C++) AFDD state machine (i.e., "libEA/"), but written in a language other than C++ (e.g., Python). Data is obtained and the experimental algorithm's results returned via gRPC with the state machine in ea-rest.
 
 The reverse proxy consolidates all HTTP services (both web app and REST API) - everything runs on the standard HTTP port now. The proxy moves the REST API to a /api URI prefix to avoid conflicts with the web app, and presents all HTTP services as normal port 80 HTTP service.
 
-Not yet implemented: a configuration component and a device discovery component.
+Under development: an automated configuration component and device discovery component both compliant with the developing ASHRAE 223P standard.
 
-The code will build and run on Mac or Linux and can be built outside of Docker for development/testing if need be,
-but Docker is the target production environment and provides a standardized build environment cross-platform - in this way it can be built and run on a Windows server with Docker installed, if docker-compose is also installed.
+ Docker provides the build technology for both development and production, providing a standardized environment given that docker-compose is also installed.
 
 ## Contact Information
 
@@ -109,8 +109,9 @@ TBD.
 
 Note that as the purpose of this project is to facilitate research, it has intentionally NOT been developed into a complete production-ready product. It is NOT intended for use as-is in a production environment. **It currently lacks any form of authentication or access control, so although it is read-only as far as your BACnet devices go, any client with network access can push data to it, possibly misleading (at best) or corrupting (at worst) any fault detection or knowledge bases you develop during use. We recommend that you only run it on a private network without Internet access - which you should be doing with your building BACnet network also. DO NOT expose this application to the open Internet. _USE AT YOUR OWN RISK!_**
 
-As of October 1, 2024:
+As of December 31, 2026:
 
 - The `ea-rest` REST daemon is functional. The [REST API documentation](./EAd/REST-API-v3.md) is up to date.
-- The `ea-webapp` container is feature-complete (as far as the capabilities available through the REST API)
-- The `ea-bacnet` docker container has been reworked, and with proper configuration MIGHT work now. It is currently untested. See the [EAbacnet/README](./EAbacnet/README.md) file for configuration information.
+- The `ea-webapp` container is feature-complete (as far as the capabilities it is presently given through the REST API)
+- The `ea-bacnet` implementation is incomplete. Expect this container to fail unobtrusively and remain that way throughout runtime. See the [EAbacnet/README](./EAbacnet/README.md) file for further information.
+- The `cx-experior` container builds with only a trivial Python test script used for ongoing development of its gRPC interface to `ea-rest`. University student collaboration is particularly welcome to propose an experimental AFDD algorithm in its place. 
